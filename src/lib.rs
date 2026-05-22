@@ -160,6 +160,24 @@ impl SimConnect {
         Ok(())
     }
 
+    pub fn enumerate_sim_objects_and_liveries(
+        &self,
+        request_id: DWORD,
+        simobject_type: SIMCONNECT_SIMOBJECT_TYPE,
+    ) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_EnumerateSimObjectsAndLiveries(
+                self.handle,
+                request_id,
+                simobject_type,
+            );
+            if hr != 0 {
+                return Err(anyhow!("Failed to enumerate simobjects and liveries (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
     /// Polls for the next message from SimConnect.
     pub fn get_next_dispatch(&self) -> Result<Option<DispatchMessage<'_>>> {
         let mut p_data: *mut SIMCONNECT_RECV = ptr::null_mut();
@@ -221,6 +239,7 @@ pub const RECV_ID_EXCEPTION: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EXCEP
 pub const RECV_ID_OPEN: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_OPEN as DWORD;
 pub const RECV_ID_EVENT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT as DWORD;
 pub const RECV_ID_ASSIGNED_OBJECT_ID: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ASSIGNED_OBJECT_ID as DWORD;
+pub const RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST as DWORD;
 
 #[derive(Debug, Clone, Copy)]
 pub struct AssignedObjectId {
@@ -303,6 +322,16 @@ impl<'a> DispatchMessage<'a> {
             unsafe {
                 let p_obj_data = self.data as *mut SIMCONNECT_RECV_SIMOBJECT_DATA;
                 Some((*p_obj_data).dwRequestID)
+            }
+        } else {
+            None
+        }
+    }
+
+    pub fn as_enumerate_simobject_and_livery_list(&self) -> Option<&SIMCONNECT_RECV_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST> {
+        if self.recv_id == RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST {
+            unsafe {
+                Some(&*(self.data as *const SIMCONNECT_RECV_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST))
             }
         } else {
             None
