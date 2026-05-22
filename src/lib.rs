@@ -1,0 +1,319 @@
+use anyhow::{Result, anyhow};
+use std::ffi::CString;
+use std::marker::PhantomData;
+use std::ptr;
+use simplesimconnect_sys::*;
+
+pub use simplesimconnect_sys::DWORD;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct InitPosition {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: f64,
+    pub pitch: f64,
+    pub bank: f64,
+    pub heading: f64,
+    pub on_ground: i32,
+    pub airspeed: i32,
+}
+
+/// A safe wrapper around a SimConnect connection.
+pub struct SimConnect {
+    handle: HANDLE,
+}
+
+impl SimConnect {
+    /// Opens a new connection to SimConnect.
+    pub fn open(app_name: &str) -> Result<Self> {
+        let mut handle: HANDLE = ptr::null_mut();
+        let app_name_c = CString::new(app_name)?;
+
+        unsafe {
+            let hr = SimConnect_Open(
+                &mut handle,
+                app_name_c.as_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
+            );
+
+            if hr != 0 {
+                return Err(anyhow!("Failed to connect to SimConnect (HRESULT: {})", hr));
+            }
+        }
+
+        Ok(SimConnect { handle })
+    }
+
+    /// Registers a data definition for a specific type.
+    pub fn add_to_data_definition<T: Sized>(
+        &self,
+        define_id: DWORD,
+        datum_name: &str,
+        units_name: &str,
+    ) -> Result<()> {
+        let datum_name_c = CString::new(datum_name)?;
+        let units_name_c = CString::new(units_name)?;
+
+        unsafe {
+            SimConnect_AddToDataDefinition(
+                self.handle,
+                define_id,
+                datum_name_c.as_ptr(),
+                units_name_c.as_ptr(),
+                SIMCONNECT_DATATYPE_SIMCONNECT_DATATYPE_FLOAT64,
+                0.0,
+                SIMCONNECT_UNUSED,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn add_string256_to_data_definition<T: Sized>(
+        &self,
+        define_id: DWORD,
+        datum_name: &str,
+    ) -> Result<()> {
+        let datum_name_c = CString::new(datum_name)?;
+
+        unsafe {
+            SimConnect_AddToDataDefinition(
+                self.handle,
+                define_id,
+                datum_name_c.as_ptr(),
+                ptr::null(),
+                SIMCONNECT_DATATYPE_SIMCONNECT_DATATYPE_STRING256,
+                0.0,
+                SIMCONNECT_UNUSED,
+            );
+        }
+        Ok(())
+    }
+
+
+    /// Subscribes to a system event.
+    pub fn subscribe_to_system_event(&self, event_id: DWORD, system_event_name: &str) -> Result<()> {
+        let system_event_name_c = CString::new(system_event_name)?;
+        unsafe {
+            let hr = SimConnect_SubscribeToSystemEvent(self.handle, event_id, system_event_name_c.as_ptr());
+            if hr != 0 {
+                return Err(anyhow!("Failed to subscribe to system event (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
+    /// Requests data for a specific sim object at a regular interval.
+    pub fn request_data_on_sim_object(
+        &self,
+        request_id: DWORD,
+        define_id: DWORD,
+        object_id: DWORD,
+        period: SIMCONNECT_PERIOD,
+    ) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_RequestDataOnSimObject(
+                self.handle,
+                request_id,
+                define_id,
+                object_id,
+                period,
+                0,
+                0,
+                0,
+                0,
+            );
+
+            if hr != 0 {
+                return Err(anyhow!("Failed to request data (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn ai_create_non_atc_aircraft(
+        &self,
+        container_title: &str,
+        tail_number: &str,
+        init_pos: InitPosition,
+        request_id: DWORD,
+    ) -> Result<()> {
+        let container_title_c = CString::new(container_title)?;
+        let tail_number_c = CString::new(tail_number)?;
+
+        unsafe {
+            let hr = SimConnect_AICreateNonATCAircraft(
+                self.handle,
+                container_title_c.as_ptr(),
+                tail_number_c.as_ptr(),
+                std::mem::transmute(init_pos),
+                request_id,
+            );
+
+            if hr != 0 {
+                return Err(anyhow!("Failed to create AI aircraft (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
+    /// Polls for the next message from SimConnect.
+    pub fn get_next_dispatch(&self) -> Result<Option<DispatchMessage<'_>>> {
+        let mut p_data: *mut SIMCONNECT_RECV = ptr::null_mut();
+        let mut cb_data: DWORD = 0;
+
+        unsafe {
+            let hr = SimConnect_GetNextDispatch(self.handle, &mut p_data, &mut cb_data);
+
+            if hr != 0 {
+                return Ok(None);
+            }
+
+            if p_data.is_null() {
+                return Ok(None);
+            }
+
+            let recv_id = (*p_data).dwID;
+            Ok(Some(DispatchMessage {
+                data: p_data,
+                recv_id,
+                _phantom: PhantomData,
+            }))
+        }
+    }
+}
+
+impl Drop for SimConnect {
+    fn drop(&mut self) {
+        unsafe {
+            SimConnect_Close(self.handle);
+        }
+    }
+}
+
+/// A message received from SimConnect.
+pub struct DispatchMessage<'a> {
+    data: *mut SIMCONNECT_RECV,
+    recv_id: DWORD,
+    _phantom: PhantomData<&'a ()>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SimConnectEvent {
+    pub event_id: DWORD,
+    pub data: DWORD,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SimConnectException {
+      pub exception: DWORD,
+      pub send_id: DWORD,
+      pub index:DWORD,
+}
+
+/// Constants for message IDs.
+pub const RECV_ID_SIMOBJECT_DATA: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_SIMOBJECT_DATA as DWORD;
+pub const RECV_ID_QUIT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_QUIT as DWORD;
+pub const RECV_ID_EXCEPTION: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EXCEPTION as DWORD;
+pub const RECV_ID_OPEN: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_OPEN as DWORD;
+pub const RECV_ID_EVENT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT as DWORD;
+pub const RECV_ID_ASSIGNED_OBJECT_ID: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ASSIGNED_OBJECT_ID as DWORD;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AssignedObjectId {
+    pub request_id: DWORD,
+    pub object_id: DWORD,
+}
+
+impl<'a> DispatchMessage<'a> {
+    /// Returns the ID of the received message.
+    pub fn id(&self) -> DWORD {
+        self.recv_id
+    }
+
+    /// Checks if the message is a Quit message.
+    pub fn is_quit(&self) -> bool {
+        self.recv_id == RECV_ID_QUIT
+    }
+
+    /// Attempts to parse the message as sim object data.
+    pub fn as_sim_object_data<T: Sized>(&self) -> Option<&T> {
+        if self.recv_id == RECV_ID_SIMOBJECT_DATA {
+            unsafe {
+                let p_obj_data = self.data as *mut SIMCONNECT_RECV_SIMOBJECT_DATA;
+                let p_actual_data = ptr::addr_of!((*p_obj_data).dwData) as *const T;
+                Some(&*p_actual_data)
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Attempts to parse the message as an event.
+    pub fn as_event(&self) -> Option<SimConnectEvent> {
+        if self.recv_id == RECV_ID_EVENT {
+            unsafe {
+                let p_event = self.data as *mut SIMCONNECT_RECV_EVENT;
+                Some(SimConnectEvent {
+                    event_id: (*p_event).uEventID,
+                    data: (*p_event).dwData,
+                })
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Attempts to parse the message as an exception.
+    pub fn as_exception(&self) -> Option<SimConnectException> {
+        if self.recv_id == RECV_ID_EXCEPTION {
+            unsafe {
+                let p_exception = self.data as *mut SIMCONNECT_RECV_EXCEPTION;
+                Some(SimConnectException {
+                    exception: (*p_exception).dwException,
+                    send_id: (*p_exception).dwSendID,
+                    index: (*p_exception).dwIndex,
+                })
+            }
+        } else {
+            None
+        }
+    }
+
+    pub fn as_assigned_object_id(&self) -> Option<AssignedObjectId> {
+        if self.recv_id == RECV_ID_ASSIGNED_OBJECT_ID {
+            unsafe {
+                let p_data = self.data as *mut SIMCONNECT_RECV_ASSIGNED_OBJECT_ID;
+                Some(AssignedObjectId {
+                    request_id: (*p_data).dwRequestID,
+                    object_id: (*p_data).dwObjectID,
+                })
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Returns the request ID if the message is sim object data.
+    pub fn request_id(&self) -> Option<DWORD> {
+        if self.recv_id == RECV_ID_SIMOBJECT_DATA {
+            unsafe {
+                let p_obj_data = self.data as *mut SIMCONNECT_RECV_SIMOBJECT_DATA;
+                Some((*p_obj_data).dwRequestID)
+            }
+        } else {
+            None
+        }
+    }
+}
+
+/// Constants for common SimObject IDs.
+pub const OBJECT_ID_USER: DWORD = SIMCONNECT_OBJECT_ID_USER;
+
+/// Constants for common periods.
+pub const PERIOD_SECOND: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND;
+pub const PERIOD_NEVER: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_NEVER;
+pub const PERIOD_VISUAL_FRAME: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_VISUAL_FRAME;
