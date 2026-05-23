@@ -160,6 +160,25 @@ impl SimConnect {
         Ok(())
     }
 
+    pub fn ai_remove_object(
+        &self,
+        object_id: DWORD,
+        request_id: DWORD,
+    ) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_AIRemoveObject(
+                self.handle,
+                object_id,
+                request_id,
+            );
+            if hr != 0 {
+                return Err(anyhow!("Failed to remove AI object (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
+
     pub fn enumerate_sim_objects_and_liveries(
         &self,
         request_id: DWORD,
