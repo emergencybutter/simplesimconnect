@@ -206,11 +206,7 @@ impl SimConnect {
             let hr = SimConnect_GetNextDispatch(self.handle, &mut p_data, &mut cb_data);
 
             if hr != 0 {
-                // HRESULT 0xC0000B0B is SIMCONNECT_E_NO_DISPATCH (indicating empty queue)
-                if hr as u32 == 0xC0000B0B {
-                    return Ok(None);
-                }
-                return Err(anyhow!("SimConnect connection lost or error occurred: HRESULT 0x{:X}", hr));
+                return Ok(None);
             }
 
             if p_data.is_null() {
