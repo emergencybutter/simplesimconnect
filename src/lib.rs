@@ -41,6 +41,14 @@ impl SimConnect {
             );
 
             if hr != 0 {
+                // SimConnect_Open allocates the underlying client before it tries
+                // to connect, and on failure (e.g. the sim isn't running) it
+                // returns an error without freeing it, leaving the handle set.
+                // Since we never build a SimConnect here, Drop won't run, so close
+                // it ourselves — otherwise every reconnect attempt leaks a client.
+                if !handle.is_null() {
+                    SimConnect_Close(handle);
+                }
                 return Err(anyhow!("Failed to connect to SimConnect (HRESULT: {})", hr));
             }
         }
