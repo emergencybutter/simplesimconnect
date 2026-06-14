@@ -168,6 +168,37 @@ impl SimConnect {
         Ok(())
     }
 
+    /// Creates a non-ATC AI aircraft with an explicit livery (the `_EX1` variant).
+    /// Pass an empty string for `livery` to use the model's default livery.
+    pub fn ai_create_non_atc_aircraft_ex1(
+        &self,
+        container_title: &str,
+        livery: &str,
+        tail_number: &str,
+        init_pos: InitPosition,
+        request_id: DWORD,
+    ) -> Result<()> {
+        let container_title_c = CString::new(container_title)?;
+        let livery_c = CString::new(livery)?;
+        let tail_number_c = CString::new(tail_number)?;
+
+        unsafe {
+            let hr = SimConnect_AICreateNonATCAircraft_EX1(
+                self.handle,
+                container_title_c.as_ptr(),
+                livery_c.as_ptr(),
+                tail_number_c.as_ptr(),
+                std::mem::transmute(init_pos),
+                request_id,
+            );
+
+            if hr != 0 {
+                return Err(anyhow!("Failed to create AI aircraft EX1 (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
     pub fn ai_remove_object(
         &self,
         object_id: DWORD,
