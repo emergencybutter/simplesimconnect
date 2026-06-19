@@ -199,6 +199,26 @@ impl SimConnect {
         Ok(())
     }
 
+    pub fn ai_release_control(
+        &self,
+        object_id: DWORD,
+        request_id: DWORD,
+    ) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_AIReleaseControl(
+                self.handle,
+                object_id,
+                request_id,
+            );
+
+            if hr != 0 {
+                return Err(anyhow!("Failed to release AI control (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
+
     pub fn ai_remove_object(
         &self,
         object_id: DWORD,
