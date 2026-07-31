@@ -102,6 +102,56 @@ impl SimConnect {
     }
 
 
+    /// Maps a client event id onto a named sim event (a "K event" such as
+    /// `PAUSE_SET` or `AP_ALT_VAR_SET_ENGLISH`), so it can be transmitted.
+    ///
+    /// This and `transmit_client_event` are the only write paths in this
+    /// wrapper; everything else here reads from the sim or manages AI objects.
+    pub fn map_client_event_to_sim_event(
+        &self,
+        event_id: DWORD,
+        event_name: &str,
+    ) -> Result<()> {
+        let event_name_c = CString::new(event_name)?;
+        unsafe {
+            let hr = SimConnect_MapClientEventToSimEvent(
+                self.handle,
+                event_id,
+                event_name_c.as_ptr(),
+            );
+            if hr != 0 {
+                return Err(anyhow!(
+                    "Failed to map client event `{}` (HRESULT: {})",
+                    event_name,
+                    hr
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends a previously mapped client event to the user's aircraft.
+    ///
+    /// Note that a successful return only means the sim accepted the event, not
+    /// that anything happened: add-on aircraft frequently implement their own
+    /// autopilot against internal variables and ignore the stock events.
+    pub fn transmit_client_event(&self, event_id: DWORD, data: DWORD) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_TransmitClientEvent(
+                self.handle,
+                SIMCONNECT_OBJECT_ID_USER,
+                event_id,
+                data,
+                SIMCONNECT_GROUP_PRIORITY_HIGHEST,
+                SIMCONNECT_EVENT_FLAG_GROUPID_IS_PRIORITY,
+            );
+            if hr != 0 {
+                return Err(anyhow!("Failed to transmit client event (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
     /// Subscribes to a system event.
     pub fn subscribe_to_system_event(&self, event_id: DWORD, system_event_name: &str) -> Result<()> {
         let system_event_name_c = CString::new(system_event_name)?;
