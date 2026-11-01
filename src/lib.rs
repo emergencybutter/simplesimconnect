@@ -429,6 +429,7 @@ pub const RECV_ID_QUIT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_QUIT as DW
 pub const RECV_ID_EXCEPTION: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EXCEPTION as DWORD;
 pub const RECV_ID_OPEN: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_OPEN as DWORD;
 pub const RECV_ID_EVENT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT as DWORD;
+pub const RECV_ID_EVENT_FILENAME: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT_FILENAME as DWORD;
 pub const RECV_ID_ASSIGNED_OBJECT_ID: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ASSIGNED_OBJECT_ID as DWORD;
 pub const RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST as DWORD;
 
@@ -510,6 +511,20 @@ impl<'a> DispatchMessage<'a> {
             }
         } else {
             None
+        }
+    }
+
+    /// Parses a system event that names a file, such as `FlightLoaded` or `AircraftLoaded`:
+    /// the event id and the file's path.
+    pub fn as_event_filename(&self) -> Option<(DWORD, String)> {
+        if self.recv_id != RECV_ID_EVENT_FILENAME {
+            return None;
+        }
+        unsafe {
+            let event = &*(self.data as *const SIMCONNECT_RECV_EVENT_FILENAME);
+            let name = &*(&event.szFileName as *const [std::os::raw::c_char; 260] as *const [u8; 260]);
+            let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+            Some((event._base.uEventID, String::from_utf8_lossy(&name[..end]).into_owned()))
         }
     }
 
