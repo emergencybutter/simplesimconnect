@@ -80,6 +80,37 @@ impl SimConnect {
         Ok(())
     }
 
+    /// Adds a FLOAT64 datum with an explicit datum id and epsilon, for requests made with
+    /// [`DATA_REQUEST_FLAG_TAGGED`] and [`DATA_REQUEST_FLAG_CHANGED`]: tagged data names each
+    /// value by `datum_id`, and the sim only reports a value once it moves by more than
+    /// `epsilon` from the last one it sent.
+    pub fn add_tagged_f64_to_data_definition(
+        &self,
+        define_id: DWORD,
+        datum_name: &str,
+        units_name: &str,
+        epsilon: f32,
+        datum_id: DWORD,
+    ) -> Result<()> {
+        let datum_name_c = CString::new(datum_name)?;
+        let units_name_c = CString::new(units_name)?;
+        unsafe {
+            let hr = SimConnect_AddToDataDefinition(
+                self.handle,
+                define_id,
+                datum_name_c.as_ptr(),
+                units_name_c.as_ptr(),
+                SIMCONNECT_DATATYPE_SIMCONNECT_DATATYPE_FLOAT64,
+                epsilon,
+                datum_id,
+            );
+            if hr != 0 {
+                return Err(anyhow!("Failed to add `{}` to a data definition (HRESULT: {})", datum_name, hr));
+            }
+        }
+        Ok(())
+    }
+
     pub fn add_string256_to_data_definition<T: Sized>(
         &self,
         define_id: DWORD,
@@ -185,6 +216,35 @@ impl SimConnect {
                 0,
             );
 
+            if hr != 0 {
+                return Err(anyhow!("Failed to request data (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::request_data_on_sim_object`], with request flags such as
+    /// [`DATA_REQUEST_FLAG_CHANGED`] | [`DATA_REQUEST_FLAG_TAGGED`].
+    pub fn request_data_on_sim_object_with_flags(
+        &self,
+        request_id: DWORD,
+        define_id: DWORD,
+        object_id: DWORD,
+        period: SIMCONNECT_PERIOD,
+        flags: DWORD,
+    ) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_RequestDataOnSimObject(
+                self.handle,
+                request_id,
+                define_id,
+                object_id,
+                period,
+                flags,
+                0,
+                0,
+                0,
+            );
             if hr != 0 {
                 return Err(anyhow!("Failed to request data (HRESULT: {})", hr));
             }
@@ -325,6 +385,7 @@ impl SimConnect {
             let recv_id = (*p_data).dwID;
             Ok(Some(DispatchMessage {
                 data: p_data,
+                size: cb_data,
                 recv_id,
                 _phantom: PhantomData,
             }))
@@ -343,6 +404,8 @@ impl Drop for SimConnect {
 /// A message received from SimConnect.
 pub struct DispatchMessage<'a> {
     data: *mut SIMCONNECT_RECV,
+    /// Bytes at `data`, as SimConnect reported them.
+    size: DWORD,
     recv_id: DWORD,
     _phantom: PhantomData<&'a ()>,
 }
@@ -368,6 +431,14 @@ pub const RECV_ID_OPEN: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_OPEN as DW
 pub const RECV_ID_EVENT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT as DWORD;
 pub const RECV_ID_ASSIGNED_OBJECT_ID: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ASSIGNED_OBJECT_ID as DWORD;
 pub const RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST as DWORD;
+
+/// The sim's identity, from the message SimConnect sends first on every connection.
+#[derive(Debug, Clone)]
+pub struct SimInfo {
+    pub application_name: String,
+    /// The application's version: major, minor, build major, build minor.
+    pub version: [DWORD; 4],
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct AssignedObjectId {
@@ -399,6 +470,34 @@ impl<'a> DispatchMessage<'a> {
         }
     }
 
+    /// Parses sim object data requested with [`DATA_REQUEST_FLAG_TAGGED`] over a definition
+    /// of FLOAT64 datums only: `(datum_id, value)` for each datum the message carries. With
+    /// [`DATA_REQUEST_FLAG_CHANGED`], only the datums that changed.
+    pub fn as_tagged_f64(&self) -> Option<Vec<(DWORD, f64)>> {
+        if self.recv_id != RECV_ID_SIMOBJECT_DATA {
+            return None;
+        }
+        // SimConnect packs each datum as a DWORD id followed by its value, unaligned.
+        const PAIR: usize = std::mem::size_of::<DWORD>() + std::mem::size_of::<f64>();
+        unsafe {
+            let p_obj_data = self.data as *const SIMCONNECT_RECV_SIMOBJECT_DATA;
+            let count = (*p_obj_data).dwDefineCount as usize;
+            let start = ptr::addr_of!((*p_obj_data).dwData) as *const u8;
+            let offset = start.offset_from(self.data as *const u8) as usize;
+            let available = (self.size as usize).saturating_sub(offset) / PAIR;
+            Some(
+                (0..count.min(available))
+                    .map(|i| {
+                        let pair = start.add(i * PAIR);
+                        let id = ptr::read_unaligned(pair as *const DWORD);
+                        let value = ptr::read_unaligned(pair.add(4) as *const f64);
+                        (id, value)
+                    })
+                    .collect(),
+            )
+        }
+    }
+
     /// Attempts to parse the message as an event.
     pub fn as_event(&self) -> Option<SimConnectEvent> {
         if self.recv_id == RECV_ID_EVENT {
@@ -427,6 +526,27 @@ impl<'a> DispatchMessage<'a> {
             }
         } else {
             None
+        }
+    }
+
+    /// Parses the connection's opening message.
+    pub fn as_open(&self) -> Option<SimInfo> {
+        if self.recv_id != RECV_ID_OPEN {
+            return None;
+        }
+        unsafe {
+            let open = &*(self.data as *const SIMCONNECT_RECV_OPEN);
+            let name = &*(&open.szApplicationName as *const [std::os::raw::c_char; 256] as *const [u8; 256]);
+            let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+            Some(SimInfo {
+                application_name: String::from_utf8_lossy(&name[..end]).into_owned(),
+                version: [
+                    open.dwApplicationVersionMajor,
+                    open.dwApplicationVersionMinor,
+                    open.dwApplicationBuildMajor,
+                    open.dwApplicationBuildMinor,
+                ],
+            })
         }
     }
 
@@ -473,4 +593,9 @@ pub const OBJECT_ID_USER: DWORD = SIMCONNECT_OBJECT_ID_USER;
 /// Constants for common periods.
 pub const PERIOD_SECOND: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SECOND;
 pub const PERIOD_NEVER: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_NEVER;
+pub const PERIOD_SIM_FRAME: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_SIM_FRAME;
 pub const PERIOD_VISUAL_FRAME: SIMCONNECT_PERIOD = SIMCONNECT_PERIOD_SIMCONNECT_PERIOD_VISUAL_FRAME;
+
+/// Request flags for [`SimConnect::request_data_on_sim_object_with_flags`].
+pub const DATA_REQUEST_FLAG_CHANGED: DWORD = SIMCONNECT_DATA_REQUEST_FLAG_CHANGED;
+pub const DATA_REQUEST_FLAG_TAGGED: DWORD = SIMCONNECT_DATA_REQUEST_FLAG_TAGGED;
