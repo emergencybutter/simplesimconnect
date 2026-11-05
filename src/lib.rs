@@ -366,6 +366,49 @@ impl SimConnect {
         Ok(())
     }
 
+    /// Adds a field, or an `OPEN <object>` / `CLOSE <object>` around child objects, to a
+    /// facility definition, such as `OPEN AIRPORT`, `OPEN RUNWAY`, `LATITUDE`.
+    pub fn add_to_facility_definition(&self, define_id: DWORD, field: &str) -> Result<()> {
+        let field_c = CString::new(field)?;
+        unsafe {
+            let hr = SimConnect_AddToFacilityDefinition(self.handle, define_id, field_c.as_ptr());
+            if hr != 0 {
+                return Err(anyhow!("Failed to add `{}` to a facility definition (HRESULT: {})", field, hr));
+            }
+        }
+        Ok(())
+    }
+
+    /// Requests a facility's data by its definition: one [`FacilityData`] message per
+    /// object, then a [`DispatchMessage::as_facility_data_end`].
+    pub fn request_facility_data(&self, define_id: DWORD, request_id: DWORD, icao: &str, region: &str) -> Result<()> {
+        let icao_c = CString::new(icao)?;
+        let region_c = CString::new(region)?;
+        unsafe {
+            let hr = SimConnect_RequestFacilityData(self.handle, define_id, request_id, icao_c.as_ptr(), region_c.as_ptr());
+            if hr != 0 {
+                return Err(anyhow!("Failed to request facility data for {} (HRESULT: {})", icao, hr));
+            }
+        }
+        Ok(())
+    }
+
+    /// Requests the airports the sim has loaded around the aircraft, answered in one or more
+    /// [`DispatchMessage::as_airport_list`] messages.
+    pub fn request_airport_list(&self, request_id: DWORD) -> Result<()> {
+        unsafe {
+            let hr = SimConnect_RequestFacilitiesList_EX1(
+                self.handle,
+                SIMCONNECT_FACILITY_LIST_TYPE_SIMCONNECT_FACILITY_LIST_TYPE_AIRPORT,
+                request_id,
+            );
+            if hr != 0 {
+                return Err(anyhow!("Failed to request the airport list (HRESULT: {})", hr));
+            }
+        }
+        Ok(())
+    }
+
     /// Polls for the next message from SimConnect.
     pub fn get_next_dispatch(&self) -> Result<Option<DispatchMessage<'_>>> {
         let mut p_data: *mut SIMCONNECT_RECV = ptr::null_mut();
@@ -432,6 +475,49 @@ pub const RECV_ID_EVENT: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT as 
 pub const RECV_ID_EVENT_FILENAME: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_EVENT_FILENAME as DWORD;
 pub const RECV_ID_ASSIGNED_OBJECT_ID: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ASSIGNED_OBJECT_ID as DWORD;
 pub const RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_ENUMERATE_SIMOBJECT_AND_LIVERY_LIST as DWORD;
+pub const RECV_ID_AIRPORT_LIST: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_AIRPORT_LIST as DWORD;
+pub const RECV_ID_FACILITY_DATA: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_FACILITY_DATA as DWORD;
+pub const RECV_ID_FACILITY_DATA_END: DWORD = SIMCONNECT_RECV_ID_SIMCONNECT_RECV_ID_FACILITY_DATA_END as DWORD;
+
+/// Facility object types, in [`FacilityData::kind`].
+pub const FACILITY_DATA_AIRPORT: DWORD = SIMCONNECT_FACILITY_DATA_TYPE_SIMCONNECT_FACILITY_DATA_AIRPORT as DWORD;
+pub const FACILITY_DATA_RUNWAY: DWORD = SIMCONNECT_FACILITY_DATA_TYPE_SIMCONNECT_FACILITY_DATA_RUNWAY as DWORD;
+pub const FACILITY_DATA_PAVEMENT: DWORD = SIMCONNECT_FACILITY_DATA_TYPE_SIMCONNECT_FACILITY_DATA_PAVEMENT as DWORD;
+
+/// An airport in an airport list.
+#[derive(Debug, Clone)]
+pub struct ListedAirport {
+    pub ident: String,
+    pub region: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: f64,
+}
+
+/// One message of an airport list: `entry` of `out_of`.
+#[derive(Debug, Clone)]
+pub struct AirportList {
+    pub request_id: DWORD,
+    pub entry: DWORD,
+    pub out_of: DWORD,
+    pub airports: Vec<ListedAirport>,
+}
+
+/// One object of a facility data request: its fields packed in the definition's order.
+#[derive(Debug)]
+pub struct FacilityData<'a> {
+    pub request_id: DWORD,
+    pub unique_id: DWORD,
+    pub parent_id: DWORD,
+    /// [`FACILITY_DATA_AIRPORT`], [`FACILITY_DATA_RUNWAY`], [`FACILITY_DATA_PAVEMENT`]...
+    pub kind: DWORD,
+    pub data: &'a [u8],
+}
+
+fn c_string(chars: &[std::os::raw::c_char]) -> String {
+    let bytes: Vec<u8> = chars.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
 
 /// The sim's identity, from the message SimConnect sends first on every connection.
 #[derive(Debug, Clone)]
@@ -588,6 +674,65 @@ impl<'a> DispatchMessage<'a> {
             }
         } else {
             None
+        }
+    }
+
+    /// Parses one message of an airport list.
+    pub fn as_airport_list(&self) -> Option<AirportList> {
+        if self.recv_id != RECV_ID_AIRPORT_LIST {
+            return None;
+        }
+        unsafe {
+            let list = self.data as *const SIMCONNECT_RECV_AIRPORT_LIST;
+            let head = &(*list)._base;
+            let start = ptr::addr_of!((*list).rgData) as *const u8;
+            let offset = start.offset_from(self.data as *const u8) as usize;
+            let entry = std::mem::size_of::<SIMCONNECT_DATA_FACILITY_AIRPORT>();
+            let count = (head.dwArraySize as usize).min((self.size as usize).saturating_sub(offset) / entry);
+            let airports = (0..count)
+                .map(|i| {
+                    let a = ptr::read_unaligned(start.add(i * entry) as *const SIMCONNECT_DATA_FACILITY_AIRPORT);
+                    ListedAirport {
+                        ident: c_string(&a.Ident),
+                        region: c_string(&a.Region),
+                        latitude: a.Latitude,
+                        longitude: a.Longitude,
+                        altitude: a.Altitude,
+                    }
+                })
+                .collect();
+            Some(AirportList { request_id: head.dwRequestID, entry: head.dwEntryNumber, out_of: head.dwOutOf, airports })
+        }
+    }
+
+    /// Parses one object of a facility data request.
+    pub fn as_facility_data(&self) -> Option<FacilityData<'_>> {
+        if self.recv_id != RECV_ID_FACILITY_DATA {
+            return None;
+        }
+        unsafe {
+            let fd = self.data as *const SIMCONNECT_RECV_FACILITY_DATA;
+            let start = ptr::addr_of!((*fd).Data) as *const u8;
+            let offset = start.offset_from(self.data as *const u8) as usize;
+            let len = (self.size as usize).saturating_sub(offset);
+            Some(FacilityData {
+                request_id: ptr::read_unaligned(ptr::addr_of!((*fd).UserRequestId)),
+                unique_id: ptr::read_unaligned(ptr::addr_of!((*fd).UniqueRequestId)),
+                parent_id: ptr::read_unaligned(ptr::addr_of!((*fd).ParentUniqueRequestId)),
+                kind: ptr::read_unaligned(ptr::addr_of!((*fd).Type)),
+                data: std::slice::from_raw_parts(start, len),
+            })
+        }
+    }
+
+    /// The request id of a finished facility data request.
+    pub fn as_facility_data_end(&self) -> Option<DWORD> {
+        if self.recv_id != RECV_ID_FACILITY_DATA_END {
+            return None;
+        }
+        unsafe {
+            let end = self.data as *const SIMCONNECT_RECV_FACILITY_DATA_END;
+            Some(ptr::read_unaligned(ptr::addr_of!((*end).RequestId)))
         }
     }
 
